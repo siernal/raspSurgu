@@ -995,7 +995,39 @@ function escapeHtml(str){
    ДВЕ АКТИВНЫЕ пары подряд (7 и 8), т.е. когда 8-я не отменена.
    Тогда:  7 → 19:00–20:20,  8 → 20:30–21:50.
    ========================================================================= */
+// Даты сессии по местному времени. Для таймера используем стандартные 80 минут.
+const winterSession = [
+  ["Системная инженерия", "2027-01-11", "2027-01-12", "18:00"],
+  ["Теория принятия решений", "2027-01-15", "2027-01-16", "09:00"],
+  ["Иерархические системы управления", "2027-01-18", "2027-01-19", "18:00"],
+  ["Методы исследования и моделирование информационных систем", "2027-01-22", "2027-01-23", "09:00"]
+].flatMap(([subject, consult, exam, examStart]) =>
+  [consult, exam].map((date, i) => {
+    const start = i ? examStart : "18:00";
+    return {
+      date, day: new Date(date + "T12:00:00").getDay(), pair: start === "09:00" ? 1 : 7,
+      kind: i ? "Экзамен" : "Консультация", title: subject, room: "ЭОиДОТ",
+      time: { start, end: start === "09:00" ? "10:20" : "19:20" }
+    };
+  })
+);
+
+function lessonsForWeek(date){
+  const key = isoDate(getMonday(date));
+  if (key === "2026-12-21") {
+    return lessons.map(l => l.day === 2 && l.pair === 8 && l.teacher === GORDEEV
+      ? { ...l, skipOn: null, time: { start: "20:30", end: "21:50", shifted: true } }
+      : l);
+  }
+  if (key === "2027-01-11" || key === "2027-01-18")
+    return winterSession.filter(l => isoDate(getMonday(parseISO(l.date))) === key);
+  return lessons;
+}
+const eventName = l => l.kind ? l.kind + " · " + l.title : l.title;
+const timeLabel = (l,t) => l.kind ? t.start : t.start + "–" + t.end;
+
 function getLessonTime(lesson, even){
+  if (lesson.time) return lesson.time;
   const gordeevToday = lessons.filter(l =>
     l.day === lesson.day &&
     l.teacher === GORDEEV &&
@@ -1071,7 +1103,7 @@ function findSpotlight(now = new Date()){
     const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + i);
     const dow = d.getDay() || 7;
     const even = isEvenWeek(getWeekNumber(getMonday(d)));
-    const list = lessons
+    const list = lessonsForWeek(d)
       .filter(l => l.day === dow && isLessonVisible(l, even) && !isLessonCancelled(l, even))
       .map(l => Object.assign({ l, even, date: d }, lessonWindow(l, d, even)))
       .sort((a, b) => a.start - b.start);
@@ -1101,14 +1133,15 @@ function makeLessonCard(l, even, opts = {}){
 
   let html = "";
   if (opts.srContext) html += `<span class="sr-only">${escapeHtml(opts.srContext)}. </span>`;
-  html += `<div class="card-top"><span class="card-time">${timeInfo.start}–${timeInfo.end}</span><span class="chips">`;
+  html += `<div class="card-top"><span class="card-time">${timeLabel(l,timeInfo)}</span><span class="chips">`;
   if (live) html += `<span class="chip live"><i class="pulse-dot" aria-hidden="true"></i>идёт сейчас</span>`;
   if (next) html += `<span class="chip next">далее</span>`;
-  if (opts.showPair) html += `<span class="chip pair">${l.pair} пара</span>`;
+  if (opts.showPair && !l.kind) html += `<span class="chip pair">${l.pair} пара</span>`;
   if (subj.abbr) html += `<span class="chip subj" aria-hidden="true">${subj.abbr}</span>`;
   html += `</span></div>`;
   if (live) html += `<div class="live-bar" aria-hidden="true"><i></i></div>`;
-  html += `<h3 class="card-title">${escapeHtml(l.title)}</h3>`;
+  html += `<h3 class="card-title">${escapeHtml(eventName(l))}</h3>`;
+  if (l.room) html += `<p class="card-teacher">${escapeHtml(l.room)}</p>`;
   if (l.teacher) html += `<p class="card-teacher">${ICON_PERSON}<span>${escapeHtml(l.teacher)}</span></p>`;
 
   if (cancelled && l.ended) {
@@ -1129,11 +1162,13 @@ function makeLessonCard(l, even, opts = {}){
 }
 
 function renderGrid(monday, even){
+  const lessons = lessonsForWeek(monday);
   const today = new Date();
   const calendar = document.getElementById("calendar");
   calendar.replaceChildren();
 
-  const pairNumbers = Array.from(new Set([1, 2, 7, 8, ...lessons.map(l => l.pair)])).sort((a, b) => a - b);
+  const session = !!lessons[0]?.kind;
+  const pairNumbers = session ? [1, 7] : Array.from(new Set([1, 2, 7, 8, ...lessons.map(l => l.pair)])).sort((a, b) => a - b);
 
   // Воскресенье показываем, только если в нём есть занятия
   const numDays = lessons.some(l => l.day === 7 && isLessonVisible(l, even)) ? 7 : 6;
@@ -1162,6 +1197,7 @@ function renderGrid(monday, even){
     timeCell.className = "time-cell" + (pairNum === lastRow ? " lr" : "");
     const t = PAIR_TIMES[pairNum] || { start: "—", end: "—" };
     timeCell.innerHTML = `<span class="pair-num">${pairNum} пара</span><span class="pair-time">${t.start}–${t.end}</span>`;
+    if (session) timeCell.innerHTML = `<span class="pair-num">Начало</span><span class="pair-time">${pairNum === 1 ? "09:00" : "18:00"}</span>`;
     calendar.appendChild(timeCell);
 
     for (let day = 1; day <= numDays; day++){
@@ -1169,10 +1205,12 @@ function renderGrid(monday, even){
       cell.className = "cell" + (todayIdx[day] ? " today-col" : "") + (day === numDays ? " lc" : "") + (pairNum === lastRow ? " lr" : "");
       cell.dataset.pair = pairNum;
       const dayLessons = lessons.filter(l => l.day === day && l.pair === pairNum && isLessonVisible(l, even));
+      const customTime = dayLessons[0]?.time || (session && lessons.find(l => l.pair === pairNum)?.time);
+      if (customTime) { cell.dataset.start = customTime.start; cell.dataset.end = customTime.end; }
       dayLessons.forEach(l => {
         const dayDate = new Date(monday);
         dayDate.setDate(monday.getDate() + day - 1);
-        cell.appendChild(makeLessonCard(l, even, { srContext: `${DAY_FULL[day - 1]}, ${pairNum} пара`, date: dayDate }));
+        cell.appendChild(makeLessonCard(l, even, { srContext: session ? DAY_FULL[day - 1] : `${DAY_FULL[day - 1]}, ${pairNum} пара`, date: dayDate }));
       });
       calendar.appendChild(cell);
     }
@@ -1180,6 +1218,7 @@ function renderGrid(monday, even){
 }
 
 function renderList(monday, even){
+  const lessons = lessonsForWeek(monday);
   const today = new Date();
   const list = document.getElementById("dayList");
   list.replaceChildren();
@@ -1218,6 +1257,7 @@ function renderHeader(){
   typeEl.innerHTML = even
     ? `<span class="glyph" aria-hidden="true">◆</span> Чётная неделя`
     : `<span class="glyph" aria-hidden="true">◇</span> Нечётная неделя`;
+  if (lessonsForWeek(monday)[0]?.kind) typeEl.textContent = "Зимняя сессия";
   typeEl.className = "badge " + (even ? "even" : "odd");
 
   const sunday = new Date(monday);
@@ -1237,7 +1277,7 @@ function renderWeek(){
   renderStats(monday, even);
   updateLiveProgress();
   updateNowLine();
-  pushWeekToScene(even);
+  pushWeekToScene(even, monday);
 }
 
 /* --- Итоги показанной недели (числа «докручиваются») --- */
@@ -1251,6 +1291,10 @@ function animateNum(el, value, decimals = 0){
   el._v = value;
 }
 function renderStats(monday, even){
+  const lessons = lessonsForWeek(monday);
+  const session = !!lessons[0]?.kind;
+  document.getElementById("statPairs").nextElementSibling.textContent = session ? "события сессии" : "пар на неделе";
+  document.getElementById("statHours").nextElementSibling.textContent = session ? "часов примерно" : "часов занятий";
   const visible = lessons.filter(l => isLessonVisible(l, even));
   const active = visible.filter(l => !isLessonCancelled(l, even));
   const minutes = active.reduce((s, l) => { const t = getLessonTime(l, even); return s + toMin(t.end) - toMin(t.start); }, 0);
@@ -1282,7 +1326,7 @@ function renderSpotlight(){
   const chip = document.getElementById("spotChip");
   box.classList.toggle("is-live", !!(s && s.live));
   document.querySelector("#spotLabel span").textContent = !s ? "Ближайших занятий нет" : s.live ? "Идёт сейчас" : "Следующее занятие";
-  document.getElementById("cdCaption").textContent = s && s.live ? "до конца пары" : "до начала";
+  document.getElementById("cdCaption").textContent = s && s.live ? (s.l.kind ? "примерно до конца" : "до конца пары") : "до начала";
   document.getElementById("countdown").hidden = !s;
   document.getElementById("spotBar").hidden = !(s && s.live);
   if (!s){
@@ -1292,25 +1336,25 @@ function renderSpotlight(){
     document.getElementById("spotAttend").hidden = true;
     return;
   }
-  const subj = subjectOf(s.l);
+  const subj = s.l.kind ? { ...subjectOf(s.l), attendance: null } : subjectOf(s.l);
   box.style.setProperty("--hue", subj.hue);
-  document.getElementById("spotTitle").textContent = s.l.title;
+  document.getElementById("spotTitle").textContent = eventName(s.l);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const diffDays = Math.round((s.date - today) / 86400000);
   const when = diffDays === 0 ? "сегодня" : diffDays === 1 ? "завтра" : DAY_FULL[(s.date.getDay() || 7) - 1].toLowerCase();
   const meta = document.getElementById("spotMeta");
-  meta.innerHTML = `<b>${when}, ${RU_DATE(s.date)}</b> · ${s.time.start}–${s.time.end}` +
-    (s.time.shifted ? " (сдвиг)" : "") + ` · ${escapeHtml(s.l.teacher)}`;
+  meta.innerHTML = `<b>${when}, ${RU_DATE(s.date)}</b> · ${timeLabel(s.l,s.time)}` +
+    (s.time.shifted ? " (сдвиг)" : "") + ` · ${escapeHtml((s.l.room || s.l.teacher))}`;
   link.hidden = !s.l.url;
-  if (s.l.url){ link.href = s.l.url; link.setAttribute("aria-label", `Подключиться: ${s.l.title}`); }
+  if (s.l.url){ link.href = s.l.url; link.setAttribute("aria-label", `Подключиться: ${eventName(s.l)}`); }
   const attend = document.getElementById("spotAttend");
   attend.hidden = !subj.attendance;
-  if (subj.attendance){ attend.href = subj.attendance; attend.setAttribute("aria-label", `Посещаемость: ${s.l.title}`); }
+  if (subj.attendance){ attend.href = subj.attendance; attend.setAttribute("aria-label", `Посещаемость: ${eventName(s.l)}`); }
   chip.hidden = !subj.abbr;
   chip.textContent = subj.abbr;
   chip.style.setProperty("--hue", subj.hue);
   document.getElementById("spotSr").textContent =
-    `${s.live ? "Идёт сейчас" : "Следующее занятие"}: ${s.l.title}, ${when}, ${s.time.start}–${s.time.end}.`;
+    `${s.live ? "Идёт сейчас" : "Следующее занятие"}: ${eventName(s.l)}, ${when}, ${timeLabel(s.l,s.time)}.`;
 }
 function setDigit(el, str){
   if (el.textContent === str) return;
@@ -1624,12 +1668,12 @@ function checkReminders(s, now){
   const mins = (s.start - now) / 60000;
   if (mins <= 10 && mins > 0 && !alerted.has("n|" + s.key)){
     alerted.add("n|" + s.key);
-    sendNotification(`Через ${Math.ceil(mins)} мин: ${s.l.title}`, `${s.time.start}–${s.time.end} · ${s.l.teacher}`, s.l.url);
+    sendNotification(`Через ${Math.ceil(mins)} мин: ${eventName(s.l)}`, `${timeLabel(s.l,s.time)} · ${(s.l.room || s.l.teacher)}`, s.l.url);
   }
   if (mins <= 5 && mins > 0 && !alerted.has("s|" + s.key)){
     alerted.add("s|" + s.key);
     Sound.soon();
-    toast(`Через ${Math.ceil(mins)} мин начнётся «${s.l.title}»`);
+    toast(`Через ${Math.ceil(mins)} мин начнётся «${eventName(s.l)}»`);
   }
 }
 
@@ -1673,11 +1717,13 @@ document.getElementById("helpBtn").addEventListener("click", () => openOverlay(d
 /* --- Режим «Пара началась» --- */
 function lessonStarted(s){
   if (!s) return;
-  const subj = subjectOf(s.l);
+  const subj = s.l.kind ? { ...subjectOf(s.l), attendance: null } : subjectOf(s.l);
   const card = document.getElementById("startCard");
+  const started = s.l.kind ? "Начало занятия" : "Пара началась";
+  card.querySelector(".spot-label span").textContent = started;
   card.style.setProperty("--hue", subj.hue);
-  document.getElementById("startTitle").textContent = s.l.title;
-  document.getElementById("startMeta").innerHTML = `<b>${s.time.start}–${s.time.end}</b> · ${escapeHtml(s.l.teacher)}`;
+  document.getElementById("startTitle").textContent = eventName(s.l);
+  document.getElementById("startMeta").innerHTML = `<b>${timeLabel(s.l,s.time)}</b> · ${escapeHtml((s.l.room || s.l.teacher))}`;
   const link = document.getElementById("startLink");
   link.hidden = !s.l.url;
   if (s.l.url) link.href = s.l.url;
@@ -1693,7 +1739,7 @@ function lessonStarted(s){
   }
   window.dispatchEvent(new CustomEvent("scene:pulse", { detail: { strength: 3 } }));
   Sound.start();
-  sendNotification(`Пара началась: ${s.l.title}`, `${s.time.start}–${s.time.end} · ${s.l.teacher}`, s.l.url);
+  sendNotification(`${started}: ${eventName(s.l)}`, `${timeLabel(s.l,s.time)} · ${(s.l.room || s.l.teacher)}`, s.l.url);
   openOverlay(document.getElementById("startOverlay"), s.l.url ? link : null);
 }
 
@@ -1702,7 +1748,7 @@ const WARP_CODE = ["KeyW", "KeyA", "KeyR", "KeyP"];
 let warpPos = 0;
 function connectNow(){
   const s = currentSpot;
-  if (s && s.l.url){ window.open(s.l.url, "_blank", "noopener"); toast(`Открываю «${s.l.title}»`); }
+  if (s && s.l.url){ window.open(s.l.url, "_blank", "noopener"); toast(`Открываю «${eventName(s.l)}»`); }
   else toast("Ближайших занятий со ссылкой нет");
 }
 document.addEventListener("keydown", e => {
@@ -1746,7 +1792,7 @@ function updateNowLine(){
   if (!cells.length){ if (old) old.remove(); return; }
   const now = new Date();
   const rows = cells.map(c => {
-    const t = PAIR_TIMES[+c.dataset.pair];
+    const t = c.dataset.start ? c.dataset : PAIR_TIMES[+c.dataset.pair];
     const st = new Date(now); st.setHours(0, toMin(t.start), 0, 0);
     const en = new Date(now); en.setHours(0, toMin(t.end), 0, 0);
     return { c, st, en };
@@ -1786,7 +1832,7 @@ function occurrences(from, to){
     const day = new Date(d);
     const dow = day.getDay() || 7;
     const even = isEvenWeek(getWeekNumber(getMonday(day)));
-    lessons.filter(l => l.day === dow && isLessonVisible(l, even) && !isLessonCancelled(l, even))
+    lessonsForWeek(day).filter(l => l.day === dow && isLessonVisible(l, even) && !isLessonCancelled(l, even))
       .forEach(l => out.push(Object.assign({ l, date: day }, lessonWindow(l, day, even))));
   }
   return out;
@@ -1851,8 +1897,8 @@ document.getElementById("semSave").addEventListener("click", () => {
 /* --- Связь с 3D-сценой --- */
 function sceneKey(l){ return `${l.day}|${l.pair}|${l.title}`; }
 let pendingWeekItems = null;
-function pushWeekToScene(even){
-  pendingWeekItems = lessons.filter(l => isLessonVisible(l, even)).map(l => ({
+function pushWeekToScene(even, monday){
+  pendingWeekItems = lessonsForWeek(monday).filter(l => isLessonVisible(l, even)).map(l => ({
     key: sceneKey(l), day: l.day, pair: l.pair, hue: subjectOf(l).hue, cancelled: isLessonCancelled(l, even)
   }));
   if (window.sceneApi) window.sceneApi.setWeek(pendingWeekItems);
