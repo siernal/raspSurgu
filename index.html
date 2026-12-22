@@ -1015,9 +1015,15 @@ const winterSession = [
 function lessonsForWeek(date){
   const key = isoDate(getMonday(date));
   if (key === "2026-12-21") {
-    return lessons.map(l => l.day === 2 && l.pair === 8 && l.teacher === GORDEEV
-      ? { ...l, skipOn: null, time: { start: "20:30", end: "21:50", shifted: true } }
-      : l);
+    return lessons.map(l => {
+      if (l.day !== 2) return l;
+      // Только во вторник 22.12.2026.
+      if (l.pair === 7 && l.teacher === "Еловой Сергей Григорьевич")
+        return { ...l, ended: false, time: { start: "18:00", end: "19:20" } };
+      if (l.pair === 8 && l.teacher === GORDEEV)
+        return { ...l, skipOn: null, time: { start: "20:30", end: "21:50", shifted: true } };
+      return l;
+    });
   }
   if (key === "2027-01-11" || key === "2027-01-18")
     return winterSession.filter(l => isoDate(getMonday(parseISO(l.date))) === key);
